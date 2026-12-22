@@ -1,0 +1,39 @@
+name: peanuts-android12
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/peanuts-android12.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout Peanuts Native latest release tag
+        uses: actions/checkout@v4
+        with:
+          repository: igawa6/peanuts-native
+          ref: v0.2.2.1-1
+          path: peanuts
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK/NDK
+        uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+      - name: On-device packer stage
+        working-directory: peanuts
+        run: android/ondevice/build.sh "$RUNNER_TEMP/ondevice"
+      - name: Build APK minSdk 31 (Android 12)
+        working-directory: peanuts/android/app
+        run: |
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          ./gradlew --stacktrace -PnxApp=peanuts -PnxVersion=0.2.2 -PnxMinSdk=31 -PnxPackStage="$RUNNER_TEMP/ondevice/stage" apk
+          ls -lh out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PeanutsNative-0.2.2-android12-minSdk31
+          path: peanuts/android/app/out/*.apk
+          if-no-files-found: error
