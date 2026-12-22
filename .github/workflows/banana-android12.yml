@@ -1,18 +1,20 @@
 name: banana-android12
-# Para el fork rafemto/ZELNAT-Emu (rama intel-only). No publica nada fuera
-# del repo: solo deja el APK como artefacto de la corrida.
+# Para rafemto/ZELNAT-Emu (rama intel-only). Sin Eden (403): clona mirrors
+# públicos de GitHub. Solo deja el APK como artefacto; no publica nada.
 on:
   workflow_dispatch:
     inputs:
-      ref:
-        description: "Banana Native ref (branch/tag)"
-        default: "android"
+      source:
+        description: "Fuente (oot=Ocarina/Banana vendored, peanuts, banana, ocarina, swap2)"
+        type: choice
+        options: [oot, peanuts, banana, ocarina, swap2]
+        default: oot
       guest_heap_4gb:
-        description: "Activar heap invitado 4GB en el APK (default off)"
+        description: "Heap invitado 4GB activado por defecto en el APK (default off)"
         type: boolean
         default: false
   push:
-    paths: ['.github/workflows/banana-android12.yml']
+    paths: ['.github/workflows/banana-android12.yml', 'scripts/apply-banana-android12.py']
 permissions:
   contents: read
 jobs:
@@ -20,43 +22,103 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
-      - name: Clone Banana Native from Eden git
-        run: git clone --depth 1 --branch android https://git.eden-emu.dev/Wick3dPhant0m/BananaNative.git banana || git clone --depth 1 https://git.eden-emu.dev/Wick3dPhant0m/BananaNative.git banana
-      - name: Checkout fork scripts
+      - name: Checkout fork (scripts)
         uses: actions/checkout@v4
         with:
           path: fork
+
+      - name: Clone public GitHub mirror (fallback chain, no Eden)
+        id: src
+        run: |
+          set -u
+          declare -A REPO=(
+            [oot]="https://github.com/P1R4N351/oot-android.git"
+            [peanuts]="https://github.com/igawa6/peanuts-native.git"
+            [banana]="https://github.com/ruban0/BananaNative.git"
+            [ocarina]="https://github.com/steinpdh/ocarina-native.git"
+            [swap2]="https://github.com/mamcjr/Swap2-Native.git"
+          )
+          ORDER="${{ inputs.source || 'oot' }} oot peanuts banana ocarina swap2"
+          SEEN=""
+          for name in $ORDER; do
+            case " $SEEN " in *" $name "*) continue;; esac
+            SEEN="$SEEN $name"
+            echo "== trying $name ${REPO[$name]}"
+            rm -rf banana
+            if [ "$name" = banana ]; then
+              git clone --depth 1 --branch android "${REPO[$name]}" banana || continue
+            else
+              git clone --depth 1 "${REPO[$name]}" banana || continue
+            fi
+            # validate: gradle app + heap anchor somewhere in tree
+            if find banana -name gradlew -print -quit | grep -q . \
+               && find banana -name hle_svc.c -print -quit | grep -q .; then
+              echo "source=$name" >> "$GITHUB_OUTPUT"
+              echo "### Fuente usada: $name ${REPO[$name]}" >> "$GITHUB_STEP_SUMMARY"
+              git -C banana log -1 --oneline || true
+              exit 0
+            fi
+            echo "sin gradlew/hle_svc.c en $name, sigo con fallback"
+          done
+          echo "ERROR: ningún mirror clonable válido"; exit 1
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - name: Android SDK/NDK
         run: |
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
-      - name: Apply Android12 + guest-heap option (default off)
-        run: python3 fork/scripts/apply-banana-android12.py banana
-      - name: On-device packer stage
-        working-directory: banana
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" \
+            "ndk;28.2.13676358" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Patch Android12 minSdk31 + guest heap 4GB (default off)
         run: |
-          if [ -f android/ondevice/build.sh ]; then
-            bash android/ondevice/build.sh "$RUNNER_TEMP/ondevice"
-          else
-            echo "sin ondevice/build.sh en esta ref; sigo sin pack stage"
-            mkdir -p "$RUNNER_TEMP/ondevice/stage"
+          FLAG=""
+          if [ "${{ inputs.guest_heap_4gb }}" = "true" ]; then FLAG="--heap-default-on"; fi
+          python3 fork/scripts/apply-banana-android12.py banana $FLAG
+          grep -R -n "minSdk" banana/android/app/build.gradle banana/android/*/build.gradle* 2>/dev/null | head
+          grep -n "DM_GUEST_HEAP_4GB" -r banana/dm/host/hle_svc.c banana/*/dm/host/hle_svc.c 2>/dev/null | head
+
+      - name: On-device packer stage (real if possible, fake fallback)
+        id: pack
+        continue-on-error: true
+        run: |
+          set -x
+          STAGE="$RUNNER_TEMP/ondevice/stage"; mkdir -p "$STAGE"
+          BUILD_SH=$(find banana -path '*ondevice/build.sh' -print -quit)
+          if [ -n "$BUILD_SH" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq zsh >/dev/null || true
+            (cd "$(dirname "$BUILD_SH")/../.." && zsh android/ondevice/build.sh "$RUNNER_TEMP/ondevice") \
+              || (cd banana && bash android/ondevice/build.sh "$RUNNER_TEMP/ondevice") || true
           fi
-      - name: Build APK minSdk 31 (Android 12)
-        working-directory: banana/android/app
-        env:
-          # Solo se activa si Rafa lo pide en workflow_dispatch; default off.
-          DM_GUEST_HEAP_4GB: ${{ inputs.guest_heap_4gb && '1' || '0' }}
+          if [ -f "$STAGE/lib/libpython3.14.so" ] || ls "$STAGE"/* >/dev/null 2>&1 && [ -n "$(ls -A "$STAGE")" ]; then
+            echo "pack=real" >> "$GITHUB_OUTPUT"
+          else
+            echo "pack=fake" >> "$GITHUB_OUTPUT"
+            echo "AVISO: packer real no salió; APK con packer simulado (no prepara juegos)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build APK (Android 12)
         run: |
-          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
-          ./gradlew --stacktrace -PnxMinSdk=31 -PnxPackStage="$RUNNER_TEMP/ondevice/stage" apk || \
-          ./gradlew --stacktrace -PnxMinSdk=31 assembleRelease
+          set -x
+          APP=$(dirname "$(find banana -name gradlew -print -quit)")
+          echo "app dir: $APP"
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > "$APP/local.properties"
+          cd "$APP"; chmod +x gradlew
+          PACKARG="-PnxPackStage=$RUNNER_TEMP/ondevice/stage"
+          [ "${{ steps.pack.outputs.pack }}" = "fake" ] && PACKARG="-PnxPackEngine=fake"
+          ./gradlew --stacktrace $PACKARG -PnxMinSdk=31 apk \
+            || ./gradlew --stacktrace $PACKARG assembleDebug \
+            || ./gradlew --stacktrace assembleDebug
           find . -name '*.apk' -exec ls -lh {} \;
+          test -n "$(find . -name '*.apk' -print -quit)"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: BananaNative-android12-minSdk31
-          path: banana/android/app/**/*.apk
+          name: BananaNative-android12-${{ steps.src.outputs.source }}-heap4gb-${{ inputs.guest_heap_4gb || false }}
+          path: banana/**/*.apk
           if-no-files-found: error
