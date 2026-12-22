@@ -1,6 +1,37 @@
 name: peanuts-android12
+# Para rafemto/ZELNAT-Emu (rama intel-only). Peanuts Native 0.2.2.1
+# (igawa6/peanuts-native, tag v0.2.2.1-1) para Android 12 (minSdk 31).
+# Sin Eden: checkout directo del repo público de GitHub.
+# Solo deja el APK como artefacto de la corrida; no publica nada fuera.
+#
+# Qué corrige frente a la v3 que falló:
+#  - android/ondevice/build.sh es un script zsh de Mac (#!/bin/zsh, usa
+#    ${0:A:h}, $=CC, glob (N)): correrlo con bash lo rompe. Aquí se instala
+#    zsh y se corre con zsh, desde la raíz del repo de Peanuts.
+#  - No existe tools/build_packer.py en este tag: el packer on-device se
+#    construye con android/ondevice/build.sh <workdir> -> <workdir>/stage,
+#    y Gradle lo recibe con -PnxPackStage=<workdir>/stage.
+#  - ANDROID_NDK_HOME explícito (el script, sin él, busca el NDK en
+#    ~/Library/Android/sdk, ruta de Mac que no existe en Ubuntu).
+#  - ninja-build (Capstone se compila con -G Ninja), .NET 10 SDK (el
+#    traductor libdmsh_xlate.so es NativeAOT) y clang/zlib para NativeAOT.
+#  - Las .so del packer se compilaban con --target=aarch64-linux-android33
+#    y ANDROID_PLATFORM=android-33: en Android 12 (API 31) eso puede
+#    impedir cargarlas. Se parchean a 31, igual que el minSdk del APK.
+#  - -PnxVersion=0.2.2.1 (la fórmula de versionCode acepta X.Y.Z.W) y
+#    -PnxAppId=peanuts12 por defecto: se instala AL LADO del Peanuts de
+#    release, con sus propios datos, sin borrar saves al desinstalar nada.
 on:
   workflow_dispatch:
+    inputs:
+      app_id:
+        description: "Sufijo de app (peanuts12 = al lado del release; peanuts = mismo id, firma debug)"
+        default: "peanuts12"
+      pack_engine:
+        description: "native = packer real (funcional); fake = solo pantallas, packs que nunca arrancan"
+        type: choice
+        options: [native, fake]
+        default: native
   push:
     paths: ['.github/workflows/peanuts-android12.yml']
 permissions:
@@ -8,39 +39,111 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
-      - name: Checkout Peanuts Native latest release tag
+      - name: Checkout Peanuts Native 0.2.2.1 (tag v0.2.2.1-1)
         uses: actions/checkout@v4
         with:
           repository: igawa6/peanuts-native
           ref: v0.2.2.1-1
           path: peanuts
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Android SDK/NDK (runner preinstalled SDK)
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: .NET 10 SDK (traductor NativeAOT del packer)
+        if: ${{ inputs.pack_engine != 'fake' }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Herramientas del packer (zsh, ninja, clang)
+        if: ${{ inputs.pack_engine != 'fake' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zsh ninja-build clang zlib1g-dev libkrb5-dev
+          zsh --version; ninja --version; dotnet --version
+
+      - name: Android SDK/NDK
         run: |
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
-      - name: Inspect ondevice packer
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" \
+            "ndk;28.2.13676358" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Parche API 33 -> 31 en el packer on-device
+        if: ${{ inputs.pack_engine != 'fake' }}
         working-directory: peanuts
         run: |
-          ls -la android/ondevice/ || true
-          head -50 android/ondevice/build.sh || true
-          file android/ondevice/build.sh || true
-      - name: On-device packer stage
+          sed -i 's/aarch64-linux-android33/aarch64-linux-android31/g; s/ANDROID_PLATFORM=android-33/ANDROID_PLATFORM=android-31/g' \
+            android/ondevice/build.sh
+          grep -n "android31\|android-31" android/ondevice/build.sh
+          ! grep -n "android33\|android-33" android/ondevice/build.sh
+
+      - name: On-device packer stage (zsh, packer real)
+        if: ${{ inputs.pack_engine != 'fake' }}
         working-directory: peanuts
-        run: bash android/ondevice/build.sh "$RUNNER_TEMP/ondevice"
-      - name: Build APK minSdk 31 (Android 12)
+        run: |
+          zsh android/ondevice/build.sh "$RUNNER_TEMP/ondevice"
+          ls -lh "$RUNNER_TEMP/ondevice/stage/lib/"
+          for f in libpython3.14.so libnxpack.so libzbicdec.so libcra.so \
+                   libdmsh_xlate.so libSPIRV-Tools-shared.so; do
+            test -f "$RUNNER_TEMP/ondevice/stage/lib/$f" || { echo "falta $f en el stage"; exit 1; }
+          done
+          test -f "$RUNNER_TEMP/ondevice/stage/python/lib/python3.14/os.py"
+
+      - name: Logs del packer si falló
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: peanuts-packer-logs
+          path: |
+            ${{ runner.temp }}/ondevice/xlate.log
+            ${{ runner.temp }}/ondevice/spvtools.log
+            ${{ runner.temp }}/ondevice/build/*.log
+          if-no-files-found: ignore
+
+      - name: Build APK Peanuts 0.2.2.1 minSdk 31 (Android 12)
         working-directory: peanuts/android/app
         run: |
           echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
-          ./gradlew --stacktrace -PnxApp=peanuts -PnxVersion=0.2.2 -PnxMinSdk=31 -PnxPackStage="$RUNNER_TEMP/ondevice/stage" apk
+          chmod +x gradlew
+          if [ "${{ inputs.pack_engine }}" = "fake" ]; then
+            PACKARG="-PnxPackEngine=fake"
+            echo "AVISO: packer simulado; el APK instala pero sus packs nunca arrancan" >> "$GITHUB_STEP_SUMMARY"
+          else
+            PACKARG="-PnxPackStage=$RUNNER_TEMP/ondevice/stage"
+          fi
+          ./gradlew --stacktrace $PACKARG \
+            -PnxApp=peanuts \
+            -PnxAppId="${{ inputs.app_id || 'peanuts12' }}" \
+            -PnxVersion=0.2.2.1 \
+            -PnxMinSdk=31 \
+            apk
           ls -lh out/
+
+      - name: Verificar APK (minSdk 31 y packer dentro)
+        run: |
+          APK=$(ls peanuts/android/app/out/*.apk | head -1)
+          echo "APK: $APK"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt2" dump badging "$APK" \
+            | grep -E "^package:|sdkVersion:|targetSdkVersion:|application-label:"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt2" dump badging "$APK" \
+            | grep -q "sdkVersion:'31'" || { echo "ERROR: minSdk no es 31"; exit 1; }
+          if [ "${{ inputs.pack_engine }}" != "fake" ]; then
+            unzip -l "$APK" | grep -E "libnxpack.so|libpython3.14.so|python.zip|tools.zip"
+          fi
+          sha256sum "$APK" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: PeanutsNative-0.2.2-android12-minSdk31
+          name: PeanutsNative-0.2.2.1-android12-minSdk31-${{ inputs.app_id || 'peanuts12' }}
           path: peanuts/android/app/out/*.apk
           if-no-files-found: error
