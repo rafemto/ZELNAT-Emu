@@ -1,40 +1,58 @@
-# Banana Android 12 + heap invitado 4 GB (default OFF)
+# Peanuts Native 0.2.2.1 → Android 12 (minSdk 31)
 
-Sin Eden (403 al clonar anónimo). El workflow clona mirrors públicos de
-GitHub con cadena de fallback y valida `gradlew` + `hle_svc.c`:
+Workflow corregido para `rafemto/ZELNAT-Emu` (rama `intel-only`), sin Eden:
+checkout directo de `igawa6/peanuts-native` tag `v0.2.2.1-1`.
 
-1. `oot` — https://github.com/P1R4N351/oot-android (Banana vendored v0.3.43, Ocarina)
-2. `peanuts` — https://github.com/igawa6/peanuts-native (Switch 1, minSdk 31 ya)
-3. `banana` — https://github.com/ruban0/BananaNative rama `android` @243bae3
-   (viejo, ~v0.1: Bananza/MKW, SIN perfil Ocarina 0400486024DEC000)
-4. `ocarina` — https://github.com/steinpdh/ocarina-native
-5. `swap2` — https://github.com/mamcjr/Swap2-Native
+## Por qué fallaba la v3
 
-Verificado 2026-12-22: los 5 responden `git ls-remote` público; ruban0
-clonó completo (2909 archivos). Anclas reales en ese árbol:
-`android/app/build.gradle:104 minSdk 33`, compileSdk 36, NDK 28.2.13676358,
-`dm/host/hle_svc.c` SetHeapSize en `case 0x01`, `APP_POOL`,
-`case I_TotalMem: v = APP_POOL`, packer `android/ondevice/build.sh`
-(zsh, clang aarch64-linux-android33 → parcheado a 31).
+- `android/ondevice/build.sh` es un script **zsh de Mac** (`#!/bin/zsh`,
+  `${0:A:h}`, `$=CC`, globs `(N)`). La v3 lo corría con `bash`, y antes el
+  shebang daba `cannot execute: required file not found` (zsh no viene en
+  el runner). Corrección: instalar zsh y correrlo con zsh desde la raíz
+  del repo.
+- En este tag **no existe `tools/build_packer.py`**: el packer on-device
+  se construye con `android/ondevice/build.sh <workdir>` → `<workdir>/stage`
+  y Gradle lo recibe con `-PnxPackStage=<workdir>/stage`.
+- Sin `ANDROID_NDK_HOME`, el script busca el NDK en `~/Library/Android/sdk`
+  (ruta de Mac). Aquí se fija al NDK 28.2.13676358 del runner.
+- Faltaban `ninja-build` (Capstone va con `-G Ninja`), .NET 10 SDK (el
+  traductor `libdmsh_xlate.so` es NativeAOT) y clang/zlib para NativeAOT.
+- Las `.so` del packer se compilaban `--target=aarch64-linux-android33` /
+  `ANDROID_PLATFORM=android-33`. Con minSdk 31 eso puede impedir cargarlas
+  en Android 12: se parchean a 31 en el workflow.
 
-## Parche (`scripts/apply-banana-android12.py`)
-- minSdk 33+ → 31 en Gradle; `aarch64-linux-android33` → 31 en scripts.
-- Heap 4 GiB **desactivado por defecto**: solo con `DM_GUEST_HEAP_4GB=1`
-  en runtime (env.txt) o input `guest_heap_4gb=true` al compilar.
-  Encendido: GetInfo TotalMem reporta min(APP_POOL, 4 GiB) y SetHeapSize
-  se recorta a 4 GiB. Apagado: comportamiento upstream intacto.
-- Falla en voz alta si falta `hle_svc.c` o el ancla SetHeapSize.
+## Qué compila
+
+- `-PnxApp=peanuts -PnxAppId=peanuts12` (input, por defecto `peanuts12`):
+  se instala **al lado** del Peanuts de release, con sus propios datos;
+  no hay que desinstalar el release ni se pierden saves. Con
+  `app_id=peanuts` usa el mismo id pero firma debug: Android rechazará
+  instalarlo encima del release.
+- `-PnxVersion=0.2.2.1 -PnxMinSdk=31` (Peanuts ya trae minSdk 31 por
+  defecto; se pasa explícito y se verifica con `aapt2` que el APK dice
+  `sdkVersion:'31'`).
+- Packer **real** por defecto (`pack_engine=native`): CPython 3.14,
+  Capstone, lz4, traductor y SPIRV-Tools dentro del APK, para que
+  Prepare funcione en el teléfono. `pack_engine=fake` solo sirve para
+  ver pantallas: sus packs nunca arrancan (queda avisado en la corrida).
+- Si el packer falla, la corrida sube `xlate.log`/`spvtools.log` como
+  artefacto `peanuts-packer-logs` para ver el error exacto.
 
 ## Honesto
-- Instalar en Android 12 ≠ correr: puede haber APIs Android 13/Vulkan 1.3.
-- Ocarina upstream falla SetHeapSize bajo ~7424 MiB: 4 GiB es experimento
-  para el S10 8 GB, con Strong RAM saver + Performance 960x540.
-- Si el packer real (zsh/Mac) no sale en Ubuntu, el workflow cae a
-  `-PnxPackEngine=fake`: APK instala pero no prepara juegos. Queda avisado
-  en el resumen de la corrida.
+
+- Peanuts ya soporta Android 12 en el launcher (minSdk 31, llamadas API 33
+  con guardas), pero su propio código avisa: **los juegos necesitan
+  Android 13 o un driver Vulkan 1.3**. En el S10 (Android 12, Adreno 640)
+  el APK debe instalar y abrir; que un juego arranque depende del driver
+  (Turnip puede dar Vulkan 1.3 donde el de sistema no).
+- La etapa `tools` del packer (NativeAOT .NET 10 cruzado a Android arm64
+  desde Linux) es la parte nunca probada en Ubuntu: upstream la construye
+  en Mac. Si falla, el log queda en el artefacto y se ajusta desde ahí;
+  no se cae a fake en silencio.
 - Sin keys, firmware ni juegos. Solo artefacto en el fork.
 
 ## Subir a rafemto/ZELNAT-Emu (intel-only)
-- `.github/workflows/banana-android12.yml` (reemplaza el v2)
-- `scripts/apply-banana-android12.py` (reemplaza el anterior)
-- Correr Actions → banana-android12 → source=oot, guest_heap_4gb=false.
+
+- `.github/workflows/peanuts-android12.yml` (reemplaza la v3)
+- Correr Actions → peanuts-android12 → `app_id=peanuts12`,
+  `pack_engine=native` (o dejar que el push lo dispare con esos valores).
