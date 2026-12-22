@@ -20,9 +20,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Android SDK/NDK
-        uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+      - name: Android SDK/NDK (runner preinstalled SDK)
+        run: |
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
       - name: On-device packer stage
         working-directory: peanuts
         run: android/ondevice/build.sh "$RUNNER_TEMP/ondevice"
