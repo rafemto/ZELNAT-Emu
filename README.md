@@ -1,24 +1,43 @@
-# Zelnat
+# Banana Native Android 12 + heap invitado 4 GB (opcional, default off)
 
-**Zelnat** is an Intel-only fork of [Lichii](https://github.com/zortos293/Lichii) (by Zortos; itself based on Eglantine and Eden) — an experimental Nintendo Switch 2 emulator for **Windows**, tuned for Intel GPUs, including low-end iGPUs such as the UHD 620.
+Para Rafa, fork `rafemto/ZELNAT-Emu` rama `intel-only`. Sin keys, firmware ni juegos.
 
-> [!CAUTION]
-> Zelnat has no website. Download it **only** from this repository's releases page. (The same warning applies upstream: Lichii's only site is its compatibility page, and lookalike download sites such as lichii.org are not affiliated and may contain malware.)
+## Qué hace
+1. **Android 12**: baja `minSdk` de 33 (Android 13) a **31** (Android 12) en los
+   `build.gradle*` y compila con `-PnxMinSdk=31`. Ojo: instalar en Android 12
+   no garantiza que corra; Banana pide Android 13+, Snapdragon/Adreno y 12 GB
+   de RAM, y puede usar APIs de Android 13 que en el S10 fallen al ejecutar.
+2. **Heap invitado de 4 GB, desactivado por defecto**: nueva opción
+   `DM_GUEST_HEAP_4GB`. Apagada (default, `0` o sin definir) el comportamiento
+   es el de upstream, sin cambios. Encendida (`1`), el tamaño pedido a
+   `SetHeapSize` se recorta a 4 GiB y el pool reportado al juego se limita en
+   consecuencia, para que un juego que pide 9216 MiB (Ocarina of Time remake)
+   pida como máximo 4 GiB.
+   - Advertencia honesta: upstream documenta que el `SetHeapSize` principal
+     de Ocarina falla por debajo de ~7424 MiB. Pedir 4 GB es un experimento
+     para teléfonos de 8 GB como el S10 Snapdragon; puede que el juego
+     aborte al arrancar en vez de cerrarse por RAM. No es una garantía.
+3. **Workflow** `.github/workflows/banana-android12.yml`: descarga Banana
+   Native de Wick3dPhant0m (ref `android` por defecto, cambiable al lanzar),
+   aplica el parche con `scripts/apply-banana-android12.py`, compila y deja
+   el APK como artefacto de la corrida. No publica nada fuera del repo.
+   El input `guest_heap_4gb` viene en `false` por defecto.
 
-This repository replaces the earlier Fritchii-based Zelnat: the fork was rebased onto Lichii, which already ships the AV1 software video decoding (libdav1d) and the compute fallback for task/mesh draws on GPUs without `VK_EXT_mesh_shader` that the Fritchii base lacked.
+## Archivos
+- `.github/workflows/banana-android12.yml` — workflow listo para subir al fork.
+- `scripts/apply-banana-android12.py` — parche: minSdk 31 + opción de heap.
+  Falla en voz alta si no encuentra `hle_svc.c`, para no compilar sin parche
+  creyendo que sí.
+- `patches/guest-heap-4gb.md` — explicación del cambio en la capa SVC/HLE.
 
-## What is different
+## Cómo activarlo en el teléfono (cuando exista el APK)
+La opción va por variable de entorno del proceso del juego
+(`DM_GUEST_HEAP_4GB=1`), pensada para exponerse luego como ajuste en la app
+(Game settings → Advanced → Guest heap 4 GB, off por defecto). Hasta que ese
+ajuste exista en la UI, el workflow puede hornearla con el input en `true`.
 
-- Intel GPUs are detected (`Device::IsIntel()`) and preferred at startup.
-- An **Ocarina of Time — Intel low** preset is offered when the game boots: 0.5x resolution, low GPU accuracy, FSR scaling, conservative VRAM usage, handheld mode — aimed at making the game playable (10 FPS minimum target) on an i5-8250U + UHD 620 with 12 GB RAM. It applies only to the running session; saved settings are not changed.
-- Branding, executables (`zelnat.exe` / `zelnat-cli.exe`), data folder (`%APPDATA%\zelnat`) and the built-in update checker all belong to this fork and its own releases (`rafarosev/ZELNAT-Emu`).
-
-## Builds
-
-Windows builds (clang-cl, Standard and PGO with a profile trained on Ocarina of Time) are produced by the `release-binaries` GitHub Actions workflow and published as pre-releases tagged `build-N`, with assets `zelnat-windows-x86_64.zip` and `zelnat-windows-x86_64-pgo.zip`.
-
-## Credits
-
-Zelnat stands on the work of the Lichii, Eglantine and Eden teams, and the wider yuzu/Sudachi lineage. This fork only adds the Intel-focused changes described in `INTEL_FORK_PLAN.md`. For upstream documentation and setup notes, see the [Lichii repository](https://github.com/zortos293/Lichii).
-
-This software should not be used to play games you have not legally obtained. "Nintendo Switch" is a trademark of Nintendo. Zelnat is not affiliated with Nintendo in any way.
+## Pendiente de aprobación
+La clonación local de Banana Native para verificar anclas exactas del parche
+quedó sin aprobar y no se reintentó. Antes de dar el APK por bueno hay que
+correr el workflow en el fork y revisar el log: si el script no encuentra
+`hle_svc.c` o el task de Gradle no es `apk`, la corrida lo dirá y se ajusta.
