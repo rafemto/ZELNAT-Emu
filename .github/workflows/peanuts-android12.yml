@@ -4,6 +4,12 @@ name: peanuts-android12
 # Sin Eden: checkout directo del repo público de GitHub.
 # Solo deja el APK como artefacto de la corrida; no publica nada fuera.
 #
+# v5: v4 falló en mergeReleaseAssets porque el stage no traía
+# python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so
+# (build.gradle lo exige en need, pero android/ondevice/build.sh no lo compila).
+# Aquí se compila dm/peanuts/pack_worker/nxyaz0.c con el NDK (target API 31)
+# contra los headers del CPython Android descargado por el packer, y se
+# verifican TODOS los archivos de la lista need antes de Gradle.
 # Qué corrige frente a la v3 que falló:
 #  - android/ondevice/build.sh es un script zsh de Mac (#!/bin/zsh, usa
 #    ${0:A:h}, $=CC, glob (N)): correrlo con bash lo rompe. Aquí se instala
@@ -98,6 +104,34 @@ jobs:
             test -f "$RUNNER_TEMP/ondevice/stage/lib/$f" || { echo "falta $f en el stage"; exit 1; }
           done
           test -f "$RUNNER_TEMP/ondevice/stage/python/lib/python3.14/os.py"
+
+      - name: Compilar _nxyaz0 para el stage (falta en build.sh)
+        if: ${{ inputs.pack_engine != 'fake' }}
+        working-directory: peanuts
+        run: |
+          STAGE="$RUNNER_TEMP/ondevice/stage"
+          INC="$RUNNER_TEMP/ondevice/py/prefix/include/python3.14"
+          test -f "$INC/Python.h" || { echo "sin headers Python en $INC"; find "$RUNNER_TEMP/ondevice" -name Python.h | head; exit 1; }
+          test -f dm/peanuts/pack_worker/nxyaz0.c || { echo "sin nxyaz0.c"; exit 1; }
+          BIN=$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin | head -1)
+          OUT="$STAGE/python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so"
+          mkdir -p "$(dirname "$OUT")"
+          "$BIN/clang" --target=aarch64-linux-android31 -shared -fPIC -O2 -Wall \
+            -I"$INC" -o "$OUT" dm/peanuts/pack_worker/nxyaz0.c \
+            -L"$STAGE/lib" -lpython3.14 -Wl,-z,max-page-size=16384
+          "$BIN/llvm-strip" --strip-debug "$OUT"
+          ls -lh "$OUT"
+          # Verificar TODA la lista need de android/app/build.gradle antes de Gradle
+          for f in lib/libpython3.14.so lib/libnxpack.so lib/libzbicdec.so lib/libcra.so \
+                   lib/libdmsh_xlate.so lib/libSPIRV-Tools-shared.so lib/libdmsh_spvn.so \
+                   lib/libdmsh_rwspin.so lib/libunoodle.so \
+                   python/lib/python3.14/os.py \
+                   python/lib/python3.14/site-packages/lz4/frame/__init__.py \
+                   python/lib/python3.14/site-packages/lz4/frame/_frame.cpython-314-aarch64-linux-android.so \
+                   python/lib/python3.14/lib-dynload/_nxyaz0.cpython-314-aarch64-linux-android.so; do
+            test -f "$STAGE/$f" || { echo "FALTA en stage: $f"; exit 1; }
+          done
+          echo "stage completo: todos los need de build.gradle presentes"
 
       - name: Logs del packer si falló
         if: failure()
