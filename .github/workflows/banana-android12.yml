@@ -131,6 +131,7 @@ jobs:
       - name: Publicar APK (release banana-vk11)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           APK=$(find banana -name '*.apk' -print -quit)
           cp "$APK" BananaNative-android12-vk11.apk
