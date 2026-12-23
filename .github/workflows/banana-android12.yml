@@ -1,6 +1,8 @@
 name: banana-android12
 # Para rafemto/ZELNAT-Emu (rama intel-only). Sin Eden (403): clona mirrors
 # públicos de GitHub. Solo deja el APK como artefacto; no publica nada.
+# vk11: mismo parche Vulkan 1.1/extensiones Turnip que Peanuts v7
+# (scripts/patch-banana-vk11.py), para S10 Android 12 Adreno 640.
 on:
   workflow_dispatch:
     inputs:
@@ -14,7 +16,7 @@ on:
         type: boolean
         default: false
   push:
-    paths: ['.github/workflows/banana-android12.yml', 'scripts/apply-banana-android12.py']
+    paths: ['.github/workflows/banana-android12.yml', 'scripts/apply-banana-android12.py', 'scripts/patch-banana-vk11.py']
 permissions:
   contents: read
 jobs:
@@ -75,6 +77,9 @@ jobs:
             "ndk;28.2.13676358" "cmake;3.22.1"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
+      - name: Parche Vulkan 1.1 (Android 12 / Adreno 640 + Turnip)
+        run: python3 fork/scripts/patch-banana-vk11.py banana
+
       - name: Patch Android12 minSdk31 + guest heap 4GB (default off)
         run: |
           FLAG=""
@@ -119,6 +124,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BananaNative-android12-${{ steps.src.outputs.source }}-heap4gb-${{ inputs.guest_heap_4gb || false }}
+          name: BananaNative-android12-vk11
           path: banana/**/*.apk
           if-no-files-found: error
