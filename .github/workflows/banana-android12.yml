@@ -18,7 +18,7 @@ on:
   push:
     paths: ['.github/workflows/banana-android12.yml', 'scripts/apply-banana-android12.py', 'scripts/patch-banana-vk11.py']
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -127,3 +127,12 @@ jobs:
           name: BananaNative-android12-vk11
           path: banana/**/*.apk
           if-no-files-found: error
+
+      - name: Publicar APK (release banana-vk11)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(find banana -name '*.apk' -print -quit)
+          cp "$APK" BananaNative-android12-vk11.apk
+          gh release view banana-vk11 >/dev/null 2>&1 || gh release create banana-vk11 --target intel-only --title "Banana vk11 Android 12" --notes "BananaNative Android 12 Vulkan 1.1 Turnip T30"
+          gh release upload banana-vk11 BananaNative-android12-vk11.apk --clobber
